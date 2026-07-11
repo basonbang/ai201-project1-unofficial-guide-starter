@@ -21,18 +21,20 @@ My domain is an unofficial guide for CS courses at SFSU. While the official cour
 
 | # | Source | Description | URL or location |
 |---|--------|-------------|-----------------|
-| 1 | Syllabus | CSC 648 (Software Engineering) — Souza; grading, milestones, team structure | `documents/syllabi/csc648_syllabus_anthonysouza.txt` |
-| 2 | Syllabus | CSC 415 (Operating Systems) — Bierman; grading breakdown, project list | `documents/syllabi/csc415_syllabus_robertbierman.txt` |
-| 3 | Syllabus | CSC 413 (Software Development) — Souza; assignments, exam weight | `documents/syllabi/csc413_syllabus_anthonysouza.txt` |
-| 4 | Syllabus | CSC 340 (Programming Methodology) — Duc Ta; two sections for comparison | `documents/syllabi/csc340_syllabus_ducta.pdf` |
-| 5 | Syllabus | CSC 317 (Web Development) — Souza; project structure, grading | `documents/syllabi/csc317_syllabus_anthonysouza.pdf` |
-| 6 | Syllabus | CSC 510 (Software Engineering Process) — Ortiz | `documents/syllabi/csc510_syllabus_joseortiz.pdf` |
-| 7 | Discord | CSC 648 channel — professor comparisons, team tips, workload, 2021–2023 | `documents/discord/csc648_discord.md` |
-| 8 | Discord | CSC 600 channel — multi-year thread archive (2021–2025); large volume | `documents/discord/csc600_discord_2024.md` |
-| 9 | Discord | CSC 415 channel — OS project difficulty, exam tips | `documents/discord/csc415_discord.md` |
-| 10 | Discord | CSC 413 channel — workload, professor style, project advice | `documents/discord/csc413_discord.md` |
-| 11 | Discord | class-reviews channel (2021–2025) — cross-course general reviews and warnings | `documents/discord/class-reviews_discord_2024.md` |
-| 12 | Discord | CSC 675 channel — DB course tips, professor Hui | `documents/discord/csc675_discord.md` |
+| 1 | Syllabus (×15) | CSC 648 — Souza; grading, milestones, team structure | `documents/syllabi/csc648_syllabus_anthonysouza.txt` |
+| 2 | Syllabus | CSC 415 — Bierman; grading breakdown, project list | `documents/syllabi/csc415_syllabus_robertbierman.txt` |
+| 3 | Syllabus | CSC 510 — Ortiz; software process, grading | `documents/syllabi/csc510_syllabus_joseortiz.pdf` |
+| — | | *...12 more syllabi in `documents/syllabi/`* | |
+| 4 | Discord (×40 files, 28 channels) | CSC 648 — professor comparisons, team tips, workload, 2021–2023 | `documents/discord/csc648_discord.md` |
+| 5 | Discord | CSC 600 — multi-year thread archive (2021–2025) | `documents/discord/csc600_discord_2024.md` |
+| 6 | Discord | class-reviews — cross-course general reviews and warnings | `documents/discord/class-reviews_discord_2024.md` |
+| — | | *...37 more Discord files in `documents/discord/`* | |
+| 7 | RMP (×28) | Professor Anthony Souza — up to 30 most recent reviews | `documents/rmp/anthony_souza.md` |
+| 8 | RMP | Professor Robert Bierman — up to 30 most recent reviews | `documents/rmp/robert_bierman.md` |
+| — | | *...26 more professor review files in `documents/rmp/`* | |
+| 9 | Catalog (×47) | CSC 648 course listing — description, units, prereqs | `documents/catalog/csc648.md` |
+| 10 | Catalog | CSC 415 course listing — description, units, prereqs | `documents/catalog/csc415.md` |
+| — | | *...45 more course catalog pages in `documents/catalog/`* | |
 
 ---
 
@@ -43,16 +45,18 @@ My domain is an unofficial guide for CS courses at SFSU. While the official cour
      numbers fit the structure of your documents.
      A review-heavy corpus warrants different chunking than a long FAQ. -->
 
-**Chunk size:** ~400 tokens (~1,600 characters)
+**Chunk size:** ~400 tokens (~1,600 characters) for catalog and syllabi; individual review blocks for RMP
 
-**Overlap:** ~50 tokens for syllabi sections; 0 for Discord thread blocks
+**Overlap:** ~50 tokens for syllabi; 0 for Discord thread blocks, RMP reviews, and catalog sections
 
-**Reasoning:** Documents have two distinct structures that warrant different splitting logic, but the same size target:
+**Splitting logic by source type:**
 
-- **Discord files** are pre-segmented into thread blocks delimited by `---`. Each block is one reply chain — a semantically atomic unit (question + responses). Splitting at `---` boundaries produces chunks that are already the right size (50–300 words) and should not be broken mid-thread. Overlap is unnecessary because threads don't share context across boundaries.
-- **Syllabi** are structured Markdown/text with section headings. Splitting on `##` headings keeps each chunk topically coherent (e.g., "Grading" stays with its breakdown). Sections can run long, so a 400-token cap with ~50-token overlap prevents a long section from producing one giant chunk while preserving sentence context at split points.
+- **Discord** — pre-segmented into thread blocks delimited by `---`. Each block is one reply chain — a semantically atomic unit (question + responses). Split at `---` boundaries; no overlap needed since threads don't share context across boundaries.
+- **RMP** — each individual review is its own chunk. Reviews are already separated by `---` in the normalized format. Grouping multiple reviews into one chunk causes embedding averaging that blurs sentiment signals (e.g., "great professor" and "avoid at all costs" in the same chunk produces a muddled embedding). No overlap.
+- **Catalog** — split on `##` headings. Catalog sections (description, prerequisites, units) are authoritative and self-contained under each heading. 400-token cap as a fallback for any unusually long section. No overlap needed since headings clearly delimit topics.
+- **Syllabi** — recursive splitting: try `##` headings first, fall back to `\n\n` paragraph breaks, then `\n`, then character-level as a last resort. 350–400 token target per chunk with ~50-token overlap at fallback split points. Recursive splitting handles the variability across professors — some use heading-structured sections, others use dense paragraph blocks or tables, and the fallback chain prevents any format from producing oversized or orphaned chunks.
 
-400 tokens is large enough to hold a complete thread exchange or a full grading breakdown, but small enough that `all-MiniLM-L6-v2`'s 256-token sequence limit still captures the most important content near the start of each chunk. Chunks that exceed 256 tokens will be truncated by the embedding model, so keeping the most signal-dense content (the question and direct answer) near the top of each chunk is important.
+400 tokens is large enough to hold a complete grading breakdown or catalog section while staying within a range where `all-MiniLM-L6-v2`'s 256-token sequence limit captures the most signal-dense content near the start of each chunk. RMP review chunks will naturally fall below 256 tokens, giving the embedding model the full review with no truncation.
 
 ---
 
@@ -75,7 +79,15 @@ My domain is an unofficial guide for CS courses at SFSU. While the official cour
 - **Multilingual support**: Not needed here — all documents are English.
 - **Latency**: `all-MiniLM-L6-v2` runs in ~5ms per chunk on CPU. `text-embedding-3-large` via API adds network round-trips and ~$0.13/million tokens. For a low-traffic internal tool the cost is negligible, but local inference stays preferable for a student project with no API budget.
 
-Metadata fields (`COURSE`, `SOURCE`, `DATE`) are stored in ChromaDB but not filtered by default. A `where` clause (e.g., `{"COURSE": "CSC 648"}`) will be added if evaluation shows cross-course retrieval contaminating answers.
+**Metadata filtering:** `COURSE`, `SOURCE`, and `DATE` fields are stored in ChromaDB and used as follows:
+- For course-specific queries, a `where` clause (e.g., `{"COURSE": "CSC 648"}`) is applied by default. Given that professor names and course nicknames are OOV tokens for `all-MiniLM-L6-v2`, relying on semantic similarity alone risks cross-course contamination — filtering by course number is the primary disambiguation mechanism, not a fallback.
+- For cross-course queries ("which upper-division courses have the heaviest workload?"), the filter is omitted intentionally.
+
+**Metadata prefix embedding:** RMP and Discord chunks are embedded with a prepended context string — `"Professor: [name] | Course: CSC XXX | [review text]"` — so the vector itself is shaped by the course and professor name. The stored chunk text remains the raw review; only the embedded representation includes the prefix. This complements the `where` clause: the prefix improves vector precision, the filter narrows the search space.
+
+**Top-k tuning:** The default of k=5 will be adjusted by query type during evaluation:
+- Opinion aggregation or multi-year queries (e.g., "how has opinion of CSC 600 changed over time?") → k=7, to surface chunks across multiple years and sources.
+- Factual/grading queries (e.g., "what is the grading breakdown for CSC 648?") → k=2–3, to avoid diluting a precise answer with weakly-related chunks.
 
 ---
 
@@ -104,50 +116,67 @@ Metadata fields (`COURSE`, `SOURCE`, `DATE`) are stored in ChromaDB but not filt
 
 1. **Chunk boundary splitting in Discord threads**: Discord messages are short and conversational — a question and its accepted answer often span 3–5 separate messages posted minutes apart. A fixed-character chunker will frequently cut mid-conversation, leaving a chunk that contains a question with no answer, or an answer with no question. Retrieval then returns incomplete context and the LLM can't give a useful response. Mitigation: split on `---` block separators (which already mark thread boundaries in the exported .md files) rather than on raw character count.
 
-2. **Professor name and course nickname OOV collisions**: Students refer to courses by number only ("648"), by nickname ("softeng"), or by professor last name ("Souza's class"). The `all-MiniLM-L6-v2` model has no course-specific vocabulary — "Souza" and "Bierman" are treated as opaque tokens with no semantic neighborhood. A query like "is Souza's 648 worth it?" may retrieve chunks about a different Souza course or miss the right ones entirely. Mitigation: store course number and professor name as ChromaDB metadata fields so keyword-level disambiguation can be layered on top of semantic similarity if evaluation reveals the problem.
+2. **Professor name and course nickname OOV collisions**: Students refer to courses by number only ("648"), by nickname ("softeng"), or by professor last name ("Souza's class"). The `all-MiniLM-L6-v2` model has no course-specific vocabulary — "Souza" and "Bierman" are treated as opaque tokens with no semantic neighborhood. A query like "is Souza's 648 worth it?" may retrieve chunks about a different Souza course or miss the right ones entirely. Mitigation: apply a `where={"COURSE": "<detected course number>"}` filter by default for any course-specific query, and prepend professor name and course number to RMP/Discord chunk embeddings so the vector itself carries that signal.
+
+3. **pdfplumber failing to parse syllabus PDFs**: pdfplumber extracts the text layer of a PDF — it cannot read scanned images or PDFs where text is embedded as vector graphics. Some professor syllabi may be scanned documents or exported from tools that produce non-standard text encoding. The result is an empty or garbled string that gets ingested as a near-empty chunk, which retrieves for almost any query and poisons context. Mitigation: after ingestion, check each parsed document's character count against a minimum threshold (e.g., under 200 characters for a document expected to be 1–5 pages is a red flag); log and skip files that fail the check rather than ingesting garbage.
+
+4. **Metadata header extraction failures**: The `where` clause filtering depends on correctly parsing `[COURSE: CSC XXX]` from each document's normalized header. If a file was preprocessed with a typo, wrong bracket style, or missing field, that document is stored in ChromaDB with no `COURSE` metadata — and the filter silently returns zero results for it, making the entire document unretrievable via course-specific queries. Mitigation: validate all metadata fields at ingestion time and log any document missing `COURSE`, `SOURCE`, or `DATE` before they enter the vector store.
+
+5. **Sparse RMP profiles producing false confidence**: A professor with only 2–3 reviews has very thin retrieval signal. If all 3 reviews agree ("great professor"), the LLM will generate a confident-sounding answer from a statistically tiny sample. A student acting on that response has no way to know it's based on 3 reviews rather than 30. Mitigation: store review count as a metadata field on each RMP chunk; in the grounded system prompt, instruct the LLM to qualify answers when the retrieved source has low review volume.
 
 ---
 
 ## Architecture
 
 ```
-documents/discord/*.md          documents/syllabi/*.txt
-         │                               │
-         └──────────────┬────────────────┘
-                        ▼
-            ┌─────────────────────┐
-            │  Stage 1: Ingestion │  open() — read .md and .txt files
-            │  load_documents()   │  output: [{text, source}, ...]
-            └──────────┬──────────┘
-                       │
-                       ▼
-            ┌─────────────────────┐
-            │  Stage 2: Chunking  │  split on "---" (Discord) or "##" (syllabi)
-            │  chunk_documents()  │  chunk_size=400 tokens, overlap=50
-            └──────────┬──────────┘  output: [{text, source, chunk_id}, ...]
-                       │
-                       ▼
-            ┌──────────────────────────┐
-            │  Stage 3: Embed + Store  │  sentence-transformers: all-MiniLM-L6-v2
-            │  build_vector_store()    │  chromadb: persistent .chroma/ collection
-            └──────────┬───────────────┘
-                       │
-              query at runtime
-                       │
-                       ▼
-            ┌─────────────────────┐
-            │  Stage 4: Retrieval │  embed query → ChromaDB .query() → top-5 chunks
-            │  retrieve()         │
-            └──────────┬──────────┘
-                       │
-                       ▼
-            ┌─────────────────────┐
-            │  Stage 5: Generation│  groq: llama-3.1-8b-instant
-            │  generate()         │  grounded system prompt + source attribution
-            └─────────────────────┘
-                       │
-                       ▼
-              CLI output to user
+documents/discord/*.md   documents/rmp/*.md   documents/catalog/*.md   documents/syllabi/*.{txt,pdf}
+         │                      │                      │                          │
+         └──────────────────────┴──────────────────────┴──────────────────────────┘
+                                                 │
+                                                 ▼
+                                    ┌─────────────────────┐
+                                    │  Stage 1: Ingestion │  walk all 4 corpus folders
+                                    │  load_documents()   │  pdfplumber for .pdf syllabi
+                                    └──────────┬──────────┘  parse [COURSE/SOURCE/DATE] headers
+                                               │             validate min character threshold
+                                               │             output: [{text, source, metadata}, ...]
+                                               ▼
+                                    ┌─────────────────────┐
+                                    │  Stage 2: Chunking  │  Discord: split on "---" blocks
+                                    │  chunk_documents()  │  RMP: split per individual review
+                                    └──────────┬──────────┘  Catalog: split on "##" headings
+                                               │             Syllabi: recursive ("##" → "\n\n" →
+                                               │               "\n" → char), 400-token cap,
+                                               │               50-token overlap on fallback splits
+                                               │             output: [{text, source, chunk_id,
+                                               │                       metadata}, ...]
+                                               ▼
+                                    ┌──────────────────────────┐
+                                    │  Stage 3: Embed + Store  │  RMP + Discord: embed with
+                                    │  build_vector_store()    │    metadata prefix string
+                                    └──────────┬───────────────┘  ("Professor: X | Course: CSC XXX")
+                                               │             all-MiniLM-L6-v2 via sentence-transformers
+                                               │             store raw chunk text + COURSE/SOURCE/DATE
+                                               │             metadata in persistent .chroma/ collection
+                                               │
+                                      query at runtime
+                                               │
+                                               ▼
+                                    ┌─────────────────────┐
+                                    │  Stage 4: Retrieval │  detect if query is course-specific
+                                    │  retrieve()         │  apply where={"COURSE": "CSC XXX"} if so
+                                    └──────────┬──────────┘  k=3 for factual/grading queries
+                                               │             k=7 for opinion/multi-year queries
+                                               │             output: top-k chunks with metadata
+                                               ▼
+                                    ┌─────────────────────┐
+                                    │  Stage 5: Generation│  groq: llama-3.1-8b-instant
+                                    │  generate()         │  context block labeled by source filename
+                                    └─────────────────────┘  grounded system prompt: cite sources,
+                                               │             qualify answers when review volume is low,
+                                               │             refuse out-of-scope questions
+                                               ▼
+                                      CLI output to user
 ```
 
 ---
@@ -167,17 +196,21 @@ documents/discord/*.md          documents/syllabi/*.txt
 **Milestone 3 — Ingestion and chunking:**
 - Tool: Claude Code
 - Input: the Documents table and Chunking Strategy section of this planning.md, plus the file structure of `documents/`
-- Expected output: `load_documents()` function that walks `documents/discord/` and `documents/syllabi/` and returns `[{text, source}]`; `chunk_documents()` that splits on `---` for Discord files and `##` headings for syllabi, with a 400-token fallback cap
-- Verification: print the first 5 chunks and their source names; confirm no chunk is over 500 characters; confirm source attribution is correct
+- Expected output:
+  - `load_documents()` that walks all four corpus folders (`discord/`, `syllabi/`, `rmp/`, `catalog/`) and returns `[{text, source, metadata}]`; parses `[COURSE: ...]`, `[SOURCE: ...]`, `[DATE: ...]` header fields into the metadata dict at load time; uses `pdfplumber` for `.pdf` syllabi and validates that each parsed document exceeds a minimum character threshold before returning it
+  - `chunk_documents()` with per-source splitting logic: `---` blocks for Discord, individual review blocks for RMP, `##` headings for catalog, and recursive splitting (`##` → `\n\n` → `\n` → character fallback) for syllabi; 400-token cap with 50-token overlap on fallback splits
+- Verification: print the first 5 chunks per source type and their metadata; confirm no chunk exceeds 500 tokens; confirm that any PDF producing under 200 characters is flagged in the log
 
 **Milestone 4 — Embedding and retrieval:**
 - Tool: Claude Code
 - Input: Retrieval Approach section of this planning.md, plus the chunk output format from Milestone 3
-- Expected output: `build_vector_store()` that embeds all chunks with `all-MiniLM-L6-v2` and stores them in a persistent ChromaDB collection; `retrieve()` that embeds a query and returns top-5 chunks with source metadata
-- Verification: run 3 of the 5 evaluation questions through `retrieve()` only (no LLM), inspect returned chunks manually to confirm they contain relevant content
+- Expected output:
+  - `build_vector_store()` that embeds all chunks with `all-MiniLM-L6-v2` using metadata-prefixed strings for RMP and Discord chunks (`"Professor: [name] | Course: CSC XXX | [text]"`), stores embeddings and raw chunk text in a persistent ChromaDB collection with `COURSE`, `SOURCE`, and `DATE` metadata fields
+  - `retrieve()` that detects whether a query is course-specific, applies a `where={"COURSE": "<course number>"}` filter when it is, and returns top-k chunks (k=7 for opinion/multi-year queries, k=3 for factual/grading queries) with full source metadata
+- Verification: run 3 of the 5 evaluation questions through `retrieve()` only (no LLM); inspect returned chunks manually to confirm they are from the correct course; run one cross-course query without a filter to confirm it works
 
 **Milestone 5 — Generation and interface:**
 - Tool: Claude Code
-- Input: grounded system prompt from this planning.md, Groq API docs, the retrieve() output format
-- Expected output: `generate()` that builds a context block from retrieved chunks labeled by source, sends to `llama-3.1-8b-instant`, and returns the response; a `while True` CLI loop as the query interface
-- Verification: run all 5 evaluation questions end-to-end; check that responses cite source filenames; ask one out-of-scope question and confirm the system refuses rather than hallucinating
+- Input: grounded system prompt from this planning.md, Groq API docs, the `retrieve()` output format
+- Expected output: `generate()` that builds a context block from retrieved chunks labeled by source filename, sends to `llama-3.1-8b-instant` with a grounding system prompt that instructs the LLM to qualify answers when review volume is low; a `while True` CLI loop as the query interface
+- Verification: run all 5 evaluation questions end-to-end; check that responses cite source filenames; ask one out-of-scope question and confirm the system refuses rather than hallucinating; ask about a professor with few reviews and confirm the response includes a qualification
