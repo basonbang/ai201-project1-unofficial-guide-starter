@@ -1,7 +1,10 @@
 import os
+import re
 import glob
 from pathlib import Path
 
+import pdfplumber
+import docx
 import chromadb
 from sentence_transformers import SentenceTransformer
 from groq import Groq
@@ -30,13 +33,96 @@ Do not use any outside knowledge."""
 # Stage 1: Ingestion
 # ---------------------------------------------------------------------------
 
+def _read_text(path: str) -> str:
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        return f.read()
+
+
+def _load_discord(docs_root: str) -> list[dict]:
+    docs = []
+    for path in sorted(glob.glob(os.path.join(docs_root, "discord/*.md"))):
+        text = _read_text(path)
+        match = re.search(r"\[COURSE: (.+?)\] \[SOURCE: (.+?)\] \[DATE: (.+?)\]", text)
+        metadata = {"course": match.group(1), "source": match.group(2), "date": match.group(3)} if match else {}
+        docs.append({"text": text, "source": Path(path).name, "metadata": metadata})
+    print(f"[Ingestion] discord: {len(docs)} files")
+    return docs
+
+
+def _load_rmp(docs_root: str) -> list[dict]:
+    docs = []
+    for path in sorted(glob.glob(os.path.join(docs_root, "rmp/*.md"))):
+        if Path(path).name == "README.md":
+            continue
+        text = _read_text(path)
+        match = re.search(
+            r"\[SOURCE: (.+?)\] \[PROFESSOR: (.+?)\] \[SCHOOL: (.+?)\] \[OVERALL: (.+?)\]", text
+        )
+        metadata = (
+            {"source": match.group(1), "professor": match.group(2), "school": match.group(3), "overall": match.group(4)}
+            if match
+            else {}
+        )
+        docs.append({"text": text, "source": Path(path).name, "metadata": metadata})
+    print(f"[Ingestion] rmp: {len(docs)} files")
+    return docs
+
+
+def _load_catalog(docs_root: str) -> list[dict]:
+    docs = []
+    for path in sorted(glob.glob(os.path.join(docs_root, "catalog/*.md"))):
+        if Path(path).name == "manifest.md":
+            continue
+        text = _read_text(path)
+        metadata = {}
+        for field in ("COURSE", "SOURCE", "URL"):
+            match = re.search(rf"^{field}: (.+)$", text, re.MULTILINE)
+            if match:
+                metadata[field.lower()] = match.group(1).strip()
+        docs.append({"text": text, "source": Path(path).name, "metadata": metadata})
+    print(f"[Ingestion] catalog: {len(docs)} files")
+    return docs
+
+
+def _extract_pdf_text(path: str) -> str:
+    with pdfplumber.open(path) as pdf:
+        return "\n".join(page.extract_text() or "" for page in pdf.pages)
+
+
+def _extract_docx_text(path: str) -> str:
+    document = docx.Document(path)
+    return "\n".join(p.text for p in document.paragraphs if p.text.strip())
+
+
+def _load_syllabi(docs_root: str) -> list[dict]:
+    docs = []
+    paths = sorted(
+        glob.glob(os.path.join(docs_root, "syllabi/*.pdf"))
+        + glob.glob(os.path.join(docs_root, "syllabi/*.docx"))
+        + glob.glob(os.path.join(docs_root, "syllabi/*.txt"))
+    )
+    for path in paths:
+        if path.endswith(".pdf"):
+            text = _extract_pdf_text(path)
+        elif path.endswith(".docx"):
+            text = _extract_docx_text(path)
+        else:
+            text = _read_text(path)
+
+        course_match = re.search(r"csc(\d+)", Path(path).name, re.IGNORECASE)
+        course = f"CSC {course_match.group(1)}" if course_match else None
+        metadata = {"course": course, "source": "Syllabus"}
+        docs.append({"text": text, "source": Path(path).name, "metadata": metadata})
+    print(f"[Ingestion] syllabi: {len(docs)} files")
+    return docs
+
+
 def load_documents(docs_root: str = "documents") -> list[dict]:
     documents = []
-    for pattern in ["discord/*.md", "syllabi/*.txt"]:
-        for path in sorted(glob.glob(os.path.join(docs_root, pattern))):
-            with open(path, encoding="utf-8", errors="ignore") as f:
-                text = f.read()
-            documents.append({"text": text, "source": Path(path).name})
+    documents += _load_discord(docs_root)
+    documents += _load_rmp(docs_root)
+    documents += _load_catalog(docs_root)
+    documents += _load_syllabi(docs_root)
     print(f"[Ingestion] Loaded {len(documents)} documents")
     return documents
 
