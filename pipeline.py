@@ -7,6 +7,7 @@ from pathlib import Path
 import pdfplumber
 import docx
 import chromadb
+from chromadb.errors import NotFoundError
 from sentence_transformers import SentenceTransformer
 from groq import Groq
 from dotenv import load_dotenv
@@ -645,34 +646,123 @@ def chunk_documents(documents: list[dict], return_report: bool = False):
 # Stage 3: Embedding + Vector Store
 # ---------------------------------------------------------------------------
 
-def build_vector_store(chunks: list[dict]) -> chromadb.Collection:
-    client = chromadb.PersistentClient(path=CHROMA_PATH)
-    collection = client.get_or_create_collection(COLLECTION_NAME)
+def _embedding_text(chunk: dict) -> str:
+    """Build the embed-only representation without changing the stored document text."""
+    metadata = chunk["metadata"]
+    if metadata.get("source_type") not in {"discord", "rmp"}:
+        return chunk["text"]
 
-    if collection.count() > 0:
-        print(f"[Vector Store] Collection already has {collection.count()} chunks — skipping re-embed")
-        return collection
+    prefix_fields = (
+        ("Professor", metadata.get("professor")),
+        ("Course", metadata.get("course")),
+        ("Source", metadata.get("source_type")),
+    )
+    prefix = " | ".join(f"{label}: {value}" for label, value in prefix_fields if value is not None)
+    return f"{prefix}\n\n{chunk['text']}" if prefix else chunk["text"]
 
-    model = SentenceTransformer(EMBEDDING_MODEL)
-    texts = [c["text"] for c in chunks]
-    ids = [c["chunk_id"] for c in chunks]
-    metadatas = [{"source": c["source"]} for c in chunks]
 
-    print(f"[Embedding] Encoding {len(texts)} chunks with {EMBEDDING_MODEL}…")
-    embeddings = model.encode(texts, show_progress_bar=True, batch_size=64).tolist()
+def _chroma_metadata(chunk: dict) -> dict:
+    """Flatten scalar chunk metadata and intentionally omit unsupported values."""
+    metadata = {"source_file": chunk["source"]}
+    for key, value in chunk["metadata"].items():
+        if value is None or isinstance(value, (list, dict)):
+            continue
+        if not isinstance(value, (str, int, float, bool)):
+            raise ValueError(f"{chunk['chunk_id']}: unsupported Chroma metadata value for {key}")
+        metadata[key] = value
+    return metadata
 
-    # ChromaDB has a 41665-item add limit; batch if needed
+
+def _get_tokenizer(model):
+    tokenizer = getattr(model, "tokenizer", None)
+    if tokenizer is not None:
+        return tokenizer
+    first_module = getattr(model, "_first_module", lambda: None)()
+    return getattr(first_module, "tokenizer", None)
+
+
+def _runtime_max_sequence_length(model) -> int | None:
+    limits = []
+    for value in (getattr(model, "max_seq_length", None),):
+        if isinstance(value, int) and 0 < value < 1_000_000:
+            limits.append(value)
+
+    tokenizer = _get_tokenizer(model)
+    tokenizer_limit = getattr(tokenizer, "model_max_length", None)
+    if isinstance(tokenizer_limit, int) and 0 < tokenizer_limit < 1_000_000:
+        limits.append(tokenizer_limit)
+
+    first_module = getattr(model, "_first_module", lambda: None)()
+    auto_model = getattr(first_module, "auto_model", None)
+    model_limit = getattr(getattr(auto_model, "config", None), "max_position_embeddings", None)
+    if isinstance(model_limit, int) and 0 < model_limit < 1_000_000:
+        limits.append(model_limit)
+
+    return min(limits) if limits else None
+
+
+def _truncated_embedding_ids(model, embedding_texts: list[str], chunks: list[dict]) -> list[str]:
+    tokenizer = _get_tokenizer(model)
+    max_length = _runtime_max_sequence_length(model)
+    if tokenizer is None or max_length is None:
+        print("[Embedding] Could not inspect tokenizer limit; relying on model defaults")
+        return []
+
+    truncated_ids = []
+    for text, chunk in zip(embedding_texts, chunks):
+        tokenized = tokenizer(text, add_special_tokens=True, truncation=False)
+        if len(tokenized["input_ids"]) > max_length:
+            truncated_ids.append(chunk["chunk_id"])
+    return truncated_ids
+
+
+def _recreate_collection(client):
+    try:
+        client.delete_collection(COLLECTION_NAME)
+        print(f"[Vector Store] Deleted existing {COLLECTION_NAME!r} collection")
+    except (NotFoundError, ValueError):
+        pass
+    return client.create_collection(COLLECTION_NAME)
+
+
+def build_vector_store(chunks: list[dict], client=None, model=None, return_report: bool = False):
+    validation = validate_chunks(chunks)
+    if validation["errors"]:
+        raise ChunkValidationError("Vector store blocked by chunk validation:\n- " + "\n- ".join(validation["errors"]))
+
+    client = client or chromadb.PersistentClient(path=CHROMA_PATH)
+    collection = _recreate_collection(client)
+    model = model or SentenceTransformer(EMBEDDING_MODEL)
+    raw_texts = [chunk["text"] for chunk in chunks]
+    embedding_texts = [_embedding_text(chunk) for chunk in chunks]
+    ids = [chunk["chunk_id"] for chunk in chunks]
+    metadatas = [_chroma_metadata(chunk) for chunk in chunks]
+    truncated_ids = _truncated_embedding_ids(model, embedding_texts, chunks)
+    embedding_report = {
+        "runtime_max_sequence_length": _runtime_max_sequence_length(model),
+        "truncated_chunk_ids": truncated_ids,
+    }
+
+    if truncated_ids:
+        print(f"[Embedding] {len(truncated_ids)} inputs exceed the runtime token limit")
+
+    print(f"[Embedding] Encoding {len(embedding_texts)} chunks with {EMBEDDING_MODEL}...")
+    embeddings = model.encode(embedding_texts, show_progress_bar=True, batch_size=64)
+    if hasattr(embeddings, "tolist"):
+        embeddings = embeddings.tolist()
+
+    # ChromaDB has a 41665-item add limit; batch if needed.
     batch_size = 5000
-    for i in range(0, len(texts), batch_size):
+    for index in range(0, len(raw_texts), batch_size):
         collection.add(
-            documents=texts[i:i+batch_size],
-            embeddings=embeddings[i:i+batch_size],
-            metadatas=metadatas[i:i+batch_size],
-            ids=ids[i:i+batch_size],
+            documents=raw_texts[index:index + batch_size],
+            embeddings=embeddings[index:index + batch_size],
+            metadatas=metadatas[index:index + batch_size],
+            ids=ids[index:index + batch_size],
         )
 
     print(f"[Vector Store] Stored {collection.count()} chunks in {CHROMA_PATH}/")
-    return collection
+    return (collection, embedding_report) if return_report else collection
 
 
 # ---------------------------------------------------------------------------
@@ -691,10 +781,14 @@ def _get_embed_model() -> SentenceTransformer:
 def retrieve(query: str, collection: chromadb.Collection) -> list[dict]:
     model = _get_embed_model()
     query_embedding = model.encode([query]).tolist()
-    results = collection.query(query_embeddings=query_embedding, n_results=TOP_K)
+    query_args = {"query_embeddings": query_embedding, "n_results": TOP_K}
+    course = normalize_course_code(query)
+    if course:
+        query_args["where"] = {"course": course}
+    results = collection.query(**query_args)
     hits = []
     for text, meta in zip(results["documents"][0], results["metadatas"][0]):
-        hits.append({"text": text, "source": meta["source"]})
+        hits.append({"text": text, "source": meta["source_file"], "metadata": meta})
     return hits
 
 
