@@ -20,6 +20,26 @@ CHUNK_OVERLAP = 200  # characters (~50 tokens)
 TOP_K = 5
 GROQ_MODEL = "llama-3.1-8b-instant"
 
+SOURCE_TYPES = {"discord", "rmp", "catalog", "syllabus"}
+METADATA_FIELDS = (
+    "course",
+    "source_type",
+    "date",
+    "professor",
+    "school",
+    "overall",
+    "url",
+    "title",
+)
+HEADER_SOURCE_TYPES = {
+    "discord": "discord",
+    "rmp": "rmp",
+    "ratemyprofessor": "rmp",
+    "catalog": "catalog",
+    "sfsucoursecatalog": "catalog",
+    "syllabus": "syllabus",
+}
+
 SYSTEM_PROMPT = """You are the Unofficial Guide for SFSU CS courses. \
 Answer the student's question using ONLY the information in the retrieved \
 excerpts provided below. Each excerpt is labeled with its source file. \
@@ -33,53 +53,152 @@ Do not use any outside knowledge."""
 # Stage 1: Ingestion
 # ---------------------------------------------------------------------------
 
+
+class IngestionValidationError(ValueError):
+    """Raised after ingestion finds one or more invalid document metadata fields."""
+
+
+def normalize_course_code(value: str | None) -> str | None:
+    """Return a canonical CSC course code for a supported source representation."""
+    if not value:
+        return None
+
+    match = re.search(
+        r"(?<![A-Za-z0-9])(?:CSC|CS)\s*(\d{3})(GW)?(?![A-Za-z0-9])",
+        value,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    suffix = "GW" if match.group(2) else ""
+    return f"CSC {match.group(1)}{suffix}"
+
+
+def _empty_metadata(source_type: str) -> dict:
+    if source_type not in SOURCE_TYPES:
+        raise ValueError(f"Unknown source type: {source_type}")
+
+    metadata = {field: None for field in METADATA_FIELDS}
+    metadata["source_type"] = source_type
+    return metadata
+
+
+def _header_fields(text: str) -> dict[str, str]:
+    first_line = text.splitlines()[0] if text else ""
+    return {
+        key.lower(): value.strip()
+        for key, value in re.findall(r"\[([A-Z_]+):\s*([^\]]*)\]", first_line)
+    }
+
+
+def _normalized_header_source(value: str | None) -> str | None:
+    if value is None:
+        return None
+    key = re.sub(r"[^a-z0-9]+", "", value.lower())
+    return HEADER_SOURCE_TYPES.get(key)
+
+
+def _validate_header_source(
+    source_file: str,
+    source_type: str,
+    header_source: str | None,
+    errors: list[str],
+) -> None:
+    normalized_header_source = _normalized_header_source(header_source)
+    if header_source is None:
+        return
+    if normalized_header_source != source_type:
+        errors.append(
+            f"{source_file}: header source {header_source!r} does not match "
+            f"directory source type {source_type!r}"
+        )
+
+
+def _set_course(
+    metadata: dict,
+    raw_course: str | None,
+    source_type: str,
+    source_file: str,
+    errors: list[str],
+) -> None:
+    if source_type in {"discord", "rmp"} and raw_course and raw_course.strip().lower() == "multiple":
+        metadata["course"] = "Multiple"
+        return
+
+    metadata["course"] = normalize_course_code(raw_course)
+    if metadata["course"] is None:
+        errors.append(f"{source_file}: missing or invalid course metadata")
+
 def _read_text(path: str) -> str:
     with open(path, encoding="utf-8", errors="ignore") as f:
         return f.read()
 
 
-def _load_discord(docs_root: str) -> list[dict]:
+def _load_discord(docs_root: str, errors: list[str]) -> list[dict]:
     docs = []
     for path in sorted(glob.glob(os.path.join(docs_root, "discord/*.md"))):
         text = _read_text(path)
-        match = re.search(r"\[COURSE: (.+?)\] \[SOURCE: (.+?)\] \[DATE: (.+?)\]", text)
-        metadata = {"course": match.group(1), "source": match.group(2), "date": match.group(3)} if match else {}
-        docs.append({"text": text, "source": Path(path).name, "metadata": metadata})
+        source_file = Path(path).name
+        fields = _header_fields(text)
+        metadata = _empty_metadata("discord")
+        _set_course(metadata, fields.get("course"), "discord", source_file, errors)
+        metadata["date"] = fields.get("date")
+        _validate_header_source(source_file, "discord", fields.get("source"), errors)
+        docs.append({"text": text, "source": source_file, "metadata": metadata})
     print(f"[Ingestion] discord: {len(docs)} files")
     return docs
 
 
-def _load_rmp(docs_root: str) -> list[dict]:
+def _load_rmp(docs_root: str, errors: list[str]) -> list[dict]:
     docs = []
     for path in sorted(glob.glob(os.path.join(docs_root, "rmp/*.md"))):
         if Path(path).name == "README.md":
             continue
         text = _read_text(path)
-        match = re.search(
-            r"\[SOURCE: (.+?)\] \[PROFESSOR: (.+?)\] \[SCHOOL: (.+?)\] \[OVERALL: (.+?)\]", text
+        source_file = Path(path).name
+        fields = _header_fields(text)
+        metadata = _empty_metadata("rmp")
+        _set_course(metadata, fields.get("course"), "rmp", source_file, errors)
+        metadata.update(
+            {
+                "date": fields.get("date"),
+                "professor": fields.get("professor"),
+                "school": fields.get("school"),
+                "overall": fields.get("overall"),
+            }
         )
-        metadata = (
-            {"source": match.group(1), "professor": match.group(2), "school": match.group(3), "overall": match.group(4)}
-            if match
-            else {}
-        )
-        docs.append({"text": text, "source": Path(path).name, "metadata": metadata})
+        _validate_header_source(source_file, "rmp", fields.get("source"), errors)
+        docs.append({"text": text, "source": source_file, "metadata": metadata})
     print(f"[Ingestion] rmp: {len(docs)} files")
     return docs
 
 
-def _load_catalog(docs_root: str) -> list[dict]:
+def _catalog_fields(text: str) -> dict[str, str]:
+    fields = {}
+    for field in ("COURSE", "SOURCE", "URL"):
+        match = re.search(rf"^{field}:\s*(.+)$", text, re.MULTILINE)
+        if match:
+            fields[field.lower()] = match.group(1).strip()
+
+    title_match = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
+    if title_match:
+        fields["title"] = title_match.group(1).strip()
+    return fields
+
+
+def _load_catalog(docs_root: str, errors: list[str]) -> list[dict]:
     docs = []
     for path in sorted(glob.glob(os.path.join(docs_root, "catalog/*.md"))):
         if Path(path).name == "manifest.md":
             continue
         text = _read_text(path)
-        metadata = {}
-        for field in ("COURSE", "SOURCE", "URL"):
-            match = re.search(rf"^{field}: (.+)$", text, re.MULTILINE)
-            if match:
-                metadata[field.lower()] = match.group(1).strip()
-        docs.append({"text": text, "source": Path(path).name, "metadata": metadata})
+        source_file = Path(path).name
+        fields = _catalog_fields(text)
+        metadata = _empty_metadata("catalog")
+        _set_course(metadata, fields.get("course"), "catalog", source_file, errors)
+        metadata.update({"url": fields.get("url"), "title": fields.get("title")})
+        _validate_header_source(source_file, "catalog", fields.get("source"), errors)
+        docs.append({"text": text, "source": source_file, "metadata": metadata})
     print(f"[Ingestion] catalog: {len(docs)} files")
     return docs
 
@@ -94,7 +213,7 @@ def _extract_docx_text(path: str) -> str:
     return "\n".join(p.text for p in document.paragraphs if p.text.strip())
 
 
-def _load_syllabi(docs_root: str) -> list[dict]:
+def _load_syllabi(docs_root: str, errors: list[str]) -> list[dict]:
     docs = []
     paths = sorted(
         glob.glob(os.path.join(docs_root, "syllabi/*.pdf"))
@@ -109,20 +228,34 @@ def _load_syllabi(docs_root: str) -> list[dict]:
         else:
             text = _read_text(path)
 
-        course_match = re.search(r"csc(\d+)", Path(path).name, re.IGNORECASE)
-        course = f"CSC {course_match.group(1)}" if course_match else None
-        metadata = {"course": course, "source": "Syllabus"}
-        docs.append({"text": text, "source": Path(path).name, "metadata": metadata})
+        source_file = Path(path).name
+        fields = _header_fields(text)
+        metadata = _empty_metadata("syllabus")
+        _set_course(
+            metadata,
+            fields.get("course") or source_file,
+            "syllabus",
+            source_file,
+            errors,
+        )
+        metadata["date"] = fields.get("date")
+        _validate_header_source(source_file, "syllabus", fields.get("source"), errors)
+        docs.append({"text": text, "source": source_file, "metadata": metadata})
     print(f"[Ingestion] syllabi: {len(docs)} files")
     return docs
 
 
 def load_documents(docs_root: str = "documents") -> list[dict]:
+    errors: list[str] = []
     documents = []
-    documents += _load_discord(docs_root)
-    documents += _load_rmp(docs_root)
-    documents += _load_catalog(docs_root)
-    documents += _load_syllabi(docs_root)
+    documents += _load_discord(docs_root, errors)
+    documents += _load_rmp(docs_root, errors)
+    documents += _load_catalog(docs_root, errors)
+    documents += _load_syllabi(docs_root, errors)
+    if errors:
+        raise IngestionValidationError(
+            "Ingestion metadata validation failed:\n- " + "\n- ".join(errors)
+        )
     print(f"[Ingestion] Loaded {len(documents)} documents")
     return documents
 
