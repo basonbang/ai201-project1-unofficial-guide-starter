@@ -51,7 +51,7 @@ My domain is an unofficial guide for CS courses at SFSU. While the official cour
 
 **Splitting logic by source type:**
 
-- **Discord** — extract and remove the document header, then split on standalone separator lines using `(?m)^\s*---\s*$`. Each block is one reply chain — a semantically atomic unit (question + responses). No overlap is applied between blocks. Oversized threads are recursively split with the syllabus fallbacks and retain their `**Thread**` heading in every subchunk.
+- **Discord** — extract and remove the document header, then split on standalone separator lines using `(?m)^\s*---\s*$`. Each block is one reply chain — a semantically atomic unit (question + responses). No overlap is applied between blocks. Oversized threads are recursively split with the syllabus fallbacks and retain their `**Thread**` heading in every subchunk. In cross-course files, a single valid thread-level `Course(s):` tag overrides document metadata; general/non-CS tags are skipped and reported, while multi-course tags remain cross-course with `course=None`.
 - **RMP** — extract and remove the document header, then split individual reviews on standalone separator lines. Each review is an atomic raw chunk; its review-level course and date override document metadata when parseable. An unparseable review course is stored as `None` in memory and omitted from Chroma metadata. RMP reviews are not chunked further even when their embedding input is truncated by the encoder.
 - **Catalog** — use the preamble only for metadata (including course title) and split content on `##` headings. The heading remains in each chunk. If a section exceeds the cap, recursively split its body on `\n\n`, then `\n`, then character windows with no overlap, prepending the heading to every subchunk within the same size budget.
 - **Syllabi** — recursively split using `##`, `\n\n`, `\n`, then fixed character windows. A semantic separator is used only when it produces multiple parts, and semantic splits use no overlap. Character-window fallback uses the configured overlap and prefers a nearby whitespace boundary before a hard split.
@@ -117,7 +117,7 @@ The character cap keeps catalog and syllabus chunks compact, but embedding limit
 
 1. **Chunk boundary splitting in Discord threads**: Discord messages are short and conversational — a question and its accepted answer often span 3–5 separate messages posted minutes apart. A fixed-character chunker will frequently cut mid-conversation, leaving a chunk that contains a question with no answer, or an answer with no question. Retrieval then returns incomplete context and the LLM can't give a useful response. Mitigation: split on `---` block separators (which already mark thread boundaries in the exported .md files) rather than on raw character count.
 
-2. **Professor name and course nickname OOV collisions**: Students refer to courses by number only ("648"), by nickname ("softeng"), or by professor last name ("Souza's class"). The `all-MiniLM-L6-v2` model has no course-specific vocabulary — "Souza" and "Bierman" are treated as opaque tokens with no semantic neighborhood. A query like "is Souza's 648 worth it?" may retrieve chunks about a different Souza course or miss the right ones entirely. Mitigation: apply a `where={"COURSE": "<detected course number>"}` filter by default for any course-specific query, and prepend professor name and course number to RMP/Discord chunk embeddings so the vector itself carries that signal.
+2. **Professor name and course nickname OOV collisions**: Students refer to courses by number only ("648"), by nickname ("softeng"), or by professor last name ("Souza's class"). The `all-MiniLM-L6-v2` model has no course-specific vocabulary — "Souza" and "Bierman" are treated as opaque tokens with no semantic neighborhood. A query like "is Souza's 648 worth it?" may retrieve chunks about a different Souza course or miss the right ones entirely. Mitigation: apply a `where={"course": "<detected course number>"}` filter only when an explicit valid course code is present, and prepend professor name and course number to RMP/Discord chunk embeddings so the vector itself carries that signal.
 
 3. **pdfplumber failing to parse syllabus PDFs**: pdfplumber extracts the text layer of a PDF — it cannot read scanned images or PDFs where text is embedded as vector graphics. Some professor syllabi may be scanned documents or exported from tools that produce non-standard text encoding. The result is an empty or garbled string that gets ingested as a near-empty chunk, which retrieves for almost any query and poisons context. Mitigation: after ingestion, check each parsed document's character count against a minimum threshold (e.g., under 200 characters for a document expected to be 1–5 pages is a red flag); log and skip files that fail the check rather than ingesting garbage.
 
@@ -157,7 +157,7 @@ documents/discord/*.md   documents/rmp/*.md   documents/catalog/*.md   documents
                                     │  build_vector_store()    │    metadata prefix string
                                     └──────────┬───────────────┘  ("Professor: X | Course: CSC XXX")
                                                │             all-MiniLM-L6-v2 via sentence-transformers
-                                               │             store raw chunk text + COURSE/SOURCE/DATE
+                                               │             store raw chunk text + flattened lowercase
                                                │             metadata in persistent .chroma/ collection
                                                │
                                       query at runtime
@@ -165,7 +165,7 @@ documents/discord/*.md   documents/rmp/*.md   documents/catalog/*.md   documents
                                                ▼
                                     ┌─────────────────────┐
                                     │  Stage 4: Retrieval │  detect if query is course-specific
-                                    │  retrieve()         │  apply where={"COURSE": "CSC XXX"} if so
+                                    │  retrieve()         │  apply where={"course": "CSC XXX"} if so
                                     └──────────┬──────────┘  k=3 for factual/grading queries
                                                │             k=7 for opinion/multi-year queries
                                                │             output: top-k chunks with metadata
@@ -206,7 +206,7 @@ documents/discord/*.md   documents/rmp/*.md   documents/catalog/*.md   documents
 - Tool: Claude Code
 - Input: Retrieval Approach section of this planning.md, plus the chunk output format from Milestone 3
 - Expected output:
-  - `build_vector_store()` that embeds all chunks with `all-MiniLM-L6-v2` using metadata-prefixed strings for RMP and Discord chunks (`"Professor: [name] | Course: CSC XXX | [text]"`), stores embeddings and raw chunk text in a persistent ChromaDB collection with `COURSE`, `SOURCE`, and `DATE` metadata fields
+  - `build_vector_store()` that embeds all chunks with `all-MiniLM-L6-v2` using metadata-prefixed strings for RMP and Discord chunks (`"Professor: [name] | Course: CSC XXX | [text]"`), stores embeddings and raw chunk text in a rebuilt persistent ChromaDB collection with flattened lowercase metadata fields
   - `retrieve()` that detects whether a query is course-specific, applies a `where={"COURSE": "<course number>"}` filter when it is, and returns top-k chunks (k=7 for opinion/multi-year queries, k=3 for factual/grading queries) with full source metadata
 - Verification: run 3 of the 5 evaluation questions through `retrieve()` only (no LLM); inspect returned chunks manually to confirm they are from the correct course; run one cross-course query without a filter to confirm it works
 

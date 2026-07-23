@@ -121,7 +121,7 @@ Errors include:
 
 - empty, separator-only, or header-only chunks;
 - unknown or missing `source_type`;
-- missing course for Discord, catalog, or syllabus chunks;
+- missing course for catalog or syllabus chunks;
 - malformed RMP review chunks;
 - raw document metadata still leading a chunk when it should have been removed;
 - Chroma-invalid metadata values (`None`, lists, dicts) after metadata
@@ -156,7 +156,8 @@ chunking runs.
 - Rebuild the named collection by deleting it and recreating it from the exact
   validated chunk set; do not skip embedding merely because a collection exists.
 - For a query containing a valid explicit course code, normalize it and use
-  `where={"course": "CSC ###"}`. Otherwise query across courses.
+  `where={"course": "CSC ###"}` or `where={"course": "CSC ###GW"}`.
+  Otherwise query across courses.
 
 ## Tests
 
